@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -68,13 +69,17 @@ func (svc *Service[T]) ProtectedResourceHandler() http.Handler {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		//nolint:errcheck // A write failure cannot change the response after headers are sent.
-		_ = json.NewEncoder(w).Encode(ProtectedResource{
+
+		err := json.NewEncoder(w).Encode(ProtectedResource{
 			Resource:               svc.cfg.MCPAudience,
 			AuthorizationServers:   []string{svc.cfg.Issuer},
 			BearerMethodsSupported: []string{"header"},
 			ScopesSupported:        []string{oidc.ScopeOpenID, oidc.ScopeOfflineAccess},
 		})
+		if err != nil {
+			slog.ErrorContext(r.Context(), "Could not write protected resource metadata",
+				slog.Any("error", err))
+		}
 	})
 }
 
