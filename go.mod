@@ -1,6 +1,6 @@
 module github.com/zekihan/go-commons
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/VictoriaMetrics/metrics v1.45.0
