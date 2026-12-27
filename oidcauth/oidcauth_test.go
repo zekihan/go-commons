@@ -519,3 +519,45 @@ func TestBearerDisabled(t *testing.T) {
 		t.Fatalf("disabled protected resource status = %d, want 404", rec.Code)
 	}
 }
+
+func TestRequireBearerAcceptsEveryConfiguredClient(t *testing.T) {
+	t.Parallel()
+
+	cases := map[string]struct {
+		single  string
+		claim   string
+		list    []string
+		want    int
+		enabled bool
+	}{
+		"single client":     {"one", "one", nil, http.StatusOK, true},
+		"listed client":     {"", "two", []string{"one", "two"}, http.StatusOK, true},
+		"single and listed": {"one", "one", []string{"two"}, http.StatusOK, true},
+		"unlisted client":   {"one", "three", []string{"two"}, http.StatusUnauthorized, true},
+		"empty claim":       {"one", "", []string{""}, http.StatusUnauthorized, true},
+		"no clients":        {"", "", []string{""}, http.StatusNotFound, false},
+	}
+	for name, test := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			fixture := newBearerFixture(t, nil)
+			fixture.service.cfg.MCPClientID = test.single
+			fixture.service.cfg.MCPClientIDs = test.list
+
+			if got := fixture.service.MCPEnabled(); got != test.enabled {
+				t.Errorf("MCPEnabled() = %v, want %v", got, test.enabled)
+			}
+
+			for _, claim := range []string{"client_id", "azp"} {
+				token := fixture.token(t, func(c jwt.MapClaims) {
+					delete(c, "client_id")
+					c[claim] = test.claim
+				})
+				if rec := fixture.call(t, token); rec.Code != test.want {
+					t.Errorf("%s status = %d, want %d", claim, rec.Code, test.want)
+				}
+			}
+		})
+	}
+}

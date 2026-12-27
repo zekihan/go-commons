@@ -108,8 +108,8 @@ type Config[T any] struct {
 	ClientSecret string
 	// OwnerSubject is the only subject allowed to sign in or present tokens.
 	OwnerSubject string
-	// MCPClientID is the OAuth client whose access tokens may call the MCP
-	// endpoint; empty disables bearer protection.
+	// MCPClientID is an OAuth client whose access tokens may call the MCP
+	// endpoint. Bearer auth is disabled when it and MCPClientIDs are empty.
 	MCPClientID string
 	// MCPAudience is the resource the access tokens must name in aud.
 	MCPAudience string
@@ -122,7 +122,10 @@ type Config[T any] struct {
 	// callback path. Default: "oidc_tx".
 	TransactionCookie string
 	// SuccessPath is where a completed sign-in redirects. Default: "/".
-	SuccessPath    string
+	SuccessPath string
+	// MCPClientIDs lists further OAuth clients whose access tokens may call
+	// the MCP endpoint. Empty entries are ignored.
+	MCPClientIDs   []string
 	CookieInsecure bool
 }
 

@@ -47,9 +47,10 @@ func newBearerVerifier(
 	})
 }
 
-// MCPEnabled reports whether a bearer client is configured.
+// MCPEnabled reports whether at least one bearer client is configured.
 func (svc *Service[T]) MCPEnabled() bool {
-	return svc.cfg.MCPClientID != ""
+	return svc.cfg.MCPClientID != "" ||
+		slices.ContainsFunc(svc.cfg.MCPClientIDs, func(id string) bool { return id != "" })
 }
 
 // ProtectedResourceHandler serves the protected resource metadata.
@@ -84,7 +85,7 @@ func (svc *Service[T]) ProtectedResourceHandler() http.Handler {
 }
 
 // RequireBearer accepts only Authorization: Bearer access tokens issued to
-// the configured client for the configured audience and owner. The identity
+// a configured client for the configured audience and owner. The identity
 // is available via Identity. It responds 404 when bearer auth is disabled.
 func (svc *Service[T]) RequireBearer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -222,7 +223,8 @@ func (svc *Service[T]) validMCPClient(claims *accessClaims) bool {
 
 	client := optionalString(raw)
 
-	return client != nil && *client == svc.cfg.MCPClientID
+	return client != nil && *client != "" &&
+		(*client == svc.cfg.MCPClientID || slices.Contains(svc.cfg.MCPClientIDs, *client))
 }
 
 func optionalString(raw json.RawMessage) *string {
