@@ -2,9 +2,10 @@
 // server-side sessions, plus bearer-token protection for an MCP endpoint.
 //
 // The service is generic over the application's identity type: Config.Authorize
-// maps the verified IdentityInfo (issuer, subject, name, email) to that type
-// and decides whether it may sign in. Applications whose identity is just the
-// verified claims can use IdentityInfo itself with IdentityInfoAuthorize.
+// maps the verified IdentityInfo (issuer, subject, name, email, and the MCP
+// client for bearer tokens) to that type and decides whether it may sign in.
+// Applications whose identity is just the verified claims can use IdentityInfo
+// itself with IdentityInfoAuthorize.
 //
 // The database must already contain the auth tables; append Migration to the
 // application's sqlitestore migrations. The database handle is shared, so
@@ -80,12 +81,16 @@ type IdentityInfo struct {
 	Email   *string `json:"email"`
 	Issuer  string  `json:"-"`
 	Subject string  `json:"subject"`
+	// MCPClientID is the configured MCP client the bearer token was issued to.
+	// It is empty for browser sign-ins and sessions, and is never stored.
+	MCPClientID string `json:"-"`
 }
 
 // AuthorizeFunc maps verified claims to the application identity type and
 // reports whether that identity may proceed. It must derive the result only
 // from the supplied claims: it is called again with the stored session claims
-// on every authenticated request.
+// on every authenticated request. IdentityInfo.MCPClientID is set only when
+// it is called for a bearer token.
 type AuthorizeFunc[T any] func(info IdentityInfo) (T, bool)
 
 // IdentityInfoAuthorize authorizes the configured owner subject and returns

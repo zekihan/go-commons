@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -559,5 +560,199 @@ func TestRequireBearerAcceptsEveryConfiguredClient(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRequireBearerExposesVerifiedClient(t *testing.T) {
+	t.Parallel()
+
+	const otherClient = "other-mcp-client"
+
+	fixture := newBearerFixture(t, nil)
+	fixture.service.cfg.MCPClientIDs = []string{otherClient}
+
+	call := func(claims map[string]any) (int, *IdentityInfo) {
+		var got *IdentityInfo
+
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/mcp", nil)
+		req.Header.Set("Authorization", "Bearer "+fixture.token(t, func(c jwt.MapClaims) {
+			delete(c, "client_id")
+			maps.Copy(c, claims)
+		}))
+
+		rec := httptest.NewRecorder()
+		fixture.service.RequireBearer(
+			http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				if info, ok := Identity[IdentityInfo](r.Context()); ok {
+					got = &info
+				}
+			}),
+		).ServeHTTP(rec, req)
+
+		return rec.Code, got
+	}
+
+	accepted := map[string]struct {
+		claims map[string]any
+		want   string
+	}{
+		"first by client_id":  {map[string]any{"client_id": testMCPClient}, testMCPClient},
+		"first by azp":        {map[string]any{"azp": testMCPClient}, testMCPClient},
+		"second by client_id": {map[string]any{"client_id": otherClient}, otherClient},
+		"second by azp":       {map[string]any{"azp": otherClient}, otherClient},
+		"client_id over unchecked azp": {
+			map[string]any{"client_id": otherClient, "azp": "unknown"}, otherClient,
+		},
+	}
+	for name, test := range accepted {
+		code, info := call(test.claims)
+		if code != http.StatusOK || info == nil || info.MCPClientID != test.want {
+			t.Errorf("%s: status = %d, identity %+v, want client %q", name, code, info, test.want)
+		}
+	}
+
+	refused := map[string]map[string]any{
+		"unknown client_id":           {"client_id": "unknown"},
+		"unknown azp":                 {"azp": "unknown"},
+		"unknown client_id, good azp": {"client_id": "unknown", "azp": testMCPClient},
+		"no client":                   {},
+	}
+	for name, claims := range refused {
+		if code, info := call(claims); code != http.StatusUnauthorized || info != nil {
+			t.Errorf("%s: status = %d, identity %+v, want 401", name, code, info)
+		}
+	}
+}
+
+func TestBrowserSignInHasNoMCPClient(t *testing.T) {
+	t.Parallel()
+
+	service, _ := newIDPService(t)
+	// Even a web client that is also an MCP client must not be reported.
+	service.cfg.MCPClientID = service.cfg.ClientID
+
+	var seen []IdentityInfo
+
+	authorize := service.cfg.Authorize
+	service.cfg.Authorize = func(info IdentityInfo) (testIdentity, bool) {
+		seen = append(seen, info)
+
+		return authorize(info)
+	}
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api", nil)
+	req.AddCookie(doLoginFlow(t, service))
+
+	rec := httptest.NewRecorder()
+	service.RequireSession(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	})).ServeHTTP(rec, req)
+
+	// Authorize runs at the callback and again with the stored claims.
+	if rec.Code != http.StatusOK || len(seen) != 2 {
+		t.Fatalf("status = %d, Authorize calls = %d, want 200 and 2", rec.Code, len(seen))
+	}
+
+	for i, info := range seen {
+		if info.MCPClientID != "" {
+			t.Errorf("Authorize call %d: MCP client = %q, want empty", i, info.MCPClientID)
+		}
+	}
+}
+
+func (fixture *bearerFixture) session(t *testing.T, cookie *http.Cookie) IdentityInfo {
+	t.Helper()
+
+	var got IdentityInfo
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api", nil)
+	req.AddCookie(cookie)
+
+	rec := httptest.NewRecorder()
+	fixture.service.RequireSession(
+		http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			got, _ = Identity[IdentityInfo](r.Context())
+		}),
+	).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK || got.Subject != testSubject {
+		t.Fatalf("session status = %d, identity %+v", rec.Code, got)
+	}
+
+	return got
+}
+
+func TestSessionDoesNotStoreMCPClient(t *testing.T) {
+	t.Parallel()
+
+	fixture := newBearerFixture(t, nil)
+	rec := httptest.NewRecorder()
+
+	if !fixture.service.createSession(t.Context(), rec, IdentityInfo{
+		Issuer: fixture.issuer, Subject: testSubject, MCPClientID: testMCPClient,
+	}) {
+		t.Fatal("could not create session")
+	}
+
+	if got := fixture.session(t, rec.Result().Cookies()[0]); got.MCPClientID != "" {
+		t.Fatalf("session MCP client = %q, want empty", got.MCPClientID)
+	}
+}
+
+// TestSessionStoredByV150 uses the schema and row format v1.5.0 wrote.
+func TestSessionStoredByV150(t *testing.T) {
+	t.Parallel()
+
+	old, err := sqlitestore.Open(t.Context(), ":memory:", []string{`
+		CREATE TABLE sessions (
+			token_hash TEXT PRIMARY KEY,
+			issuer TEXT NOT NULL,
+			subject TEXT NOT NULL,
+			name TEXT,
+			email TEXT,
+			created_at TEXT NOT NULL,
+			renewed_at TEXT NOT NULL,
+			expires_at TEXT NOT NULL
+		);`})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = old.Close() })
+
+	fixture := newBearerFixture(t, nil)
+	fixture.service.db = old.DB()
+
+	const cookieValue = "stored-session"
+
+	// Renewal is due, so the update of an old row is covered as well.
+	created := timestamp(fixture.now.Add(-2 * time.Hour))
+
+	_, err = old.DB().ExecContext(t.Context(), `
+		INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		tokenHash(cookieValue), fixture.issuer, testSubject, "Owner", "owner@example.com",
+		created, created, timestamp(fixture.now.Add(time.Hour)))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	//nolint:gosec // Test request cookie.
+	got := fixture.session(t, &http.Cookie{Name: "session", Value: cookieValue})
+	if got.Name == nil || *got.Name != "Owner" || got.Email == nil ||
+		*got.Email != "owner@example.com" || got.MCPClientID != "" {
+		t.Fatalf("stored session identity = %+v", got)
+	}
+}
+
+func TestIdentityInfoJSONOmitsMCPClient(t *testing.T) {
+	t.Parallel()
+
+	got, err := json.Marshal(IdentityInfo{Subject: testSubject, MCPClientID: testMCPClient})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if want := `{"name":null,"email":null,"subject":"owner-subject"}`; string(got) != want {
+		t.Fatalf("JSON = %s, want %s", got, want)
 	}
 }

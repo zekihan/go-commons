@@ -86,7 +86,8 @@ func (svc *Service[T]) ProtectedResourceHandler() http.Handler {
 
 // RequireBearer accepts only Authorization: Bearer access tokens issued to
 // a configured client for the configured audience and owner. The identity
-// is available via Identity. It responds 404 when bearer auth is disabled.
+// is available via Identity; Authorize receives the token's client as
+// IdentityInfo.MCPClientID. It responds 404 when bearer auth is disabled.
 func (svc *Service[T]) RequireBearer(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !svc.MCPEnabled() {
@@ -183,15 +184,21 @@ func (svc *Service[T]) verifyAccessToken(ctx context.Context, raw string) (T, bo
 	}
 
 	var claims accessClaims
-	if token.Claims(&claims) != nil || claims.Nonce != nil || !svc.validMCPClient(&claims) {
+	if token.Claims(&claims) != nil || claims.Nonce != nil {
+		return none, false
+	}
+
+	client, ok := svc.verifiedMCPClient(&claims)
+	if !ok {
 		return none, false
 	}
 
 	return svc.authorized(IdentityInfo{
-		Issuer:  token.Issuer,
-		Subject: token.Subject,
-		Name:    optionalString(claims.Name),
-		Email:   optionalString(claims.Email),
+		Issuer:      token.Issuer,
+		Subject:     token.Subject,
+		Name:        optionalString(claims.Name),
+		Email:       optionalString(claims.Email),
+		MCPClientID: client,
 	})
 }
 
@@ -214,8 +221,9 @@ func validAccessHeader(raw string) bool {
 		strings.EqualFold(*header.Typ, "application/at+jwt")
 }
 
-// validMCPClient matches client_id (RFC 9068), or azp when client_id is absent.
-func (svc *Service[T]) validMCPClient(claims *accessClaims) bool {
+// verifiedMCPClient returns the configured client named by client_id
+// (RFC 9068), or by azp when client_id is absent.
+func (svc *Service[T]) verifiedMCPClient(claims *accessClaims) (string, bool) {
 	raw := claims.ClientID
 	if raw == nil {
 		raw = claims.AZP
@@ -223,8 +231,12 @@ func (svc *Service[T]) validMCPClient(claims *accessClaims) bool {
 
 	client := optionalString(raw)
 
-	return client != nil && *client != "" &&
-		(*client == svc.cfg.MCPClientID || slices.Contains(svc.cfg.MCPClientIDs, *client))
+	if client == nil || *client == "" ||
+		(*client != svc.cfg.MCPClientID && !slices.Contains(svc.cfg.MCPClientIDs, *client)) {
+		return "", false
+	}
+
+	return *client, true
 }
 
 func optionalString(raw json.RawMessage) *string {

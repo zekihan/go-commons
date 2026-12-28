@@ -51,8 +51,10 @@ go get github.com/zekihan/go-commons
   (use `minify`), `RunCmd`/`RunCmdInPath`, `Contains`, and `PointerTo`.
 - **`oidcauth`** — OIDC sign-in with server-side sessions and bearer-token
   protection for MCP endpoints, generic over the application's identity type
-  (`Config.Authorize` maps verified claims to it). Append `oidcauth.Migration`
-  to the application's store migrations for the session tables.
+  (`Config.Authorize` maps verified claims to it). For bearer tokens,
+  `IdentityInfo.MCPClientID` names the configured MCP client the token was issued
+  to; it is empty for browser sessions. Append `oidcauth.Migration` to the
+  application's store migrations for the session tables.
 - **`sqlitestore`** — SQLite store scaffold: opening with WAL and foreign
   keys, ordered `PRAGMA user_version` migrations supplied by the application,
   and single-connection read/write transaction helpers.
