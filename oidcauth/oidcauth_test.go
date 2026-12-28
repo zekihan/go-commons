@@ -756,3 +756,92 @@ func TestIdentityInfoJSONOmitsMCPClient(t *testing.T) {
 		t.Fatalf("JSON = %s, want %s", got, want)
 	}
 }
+
+func TestLogoutKeepsCookieWhenDeletionFails(t *testing.T) {
+	t.Parallel()
+
+	fixture := newBearerFixture(t, nil)
+	created := httptest.NewRecorder()
+
+	if !fixture.service.createSession(t.Context(), created, IdentityInfo{
+		Issuer: fixture.issuer, Subject: testSubject,
+	}) {
+		t.Fatal("could not create session")
+	}
+
+	cookie := created.Result().Cookies()[0]
+	exec := func(query string) {
+		t.Helper()
+
+		_, err := fixture.service.db.ExecContext(t.Context(), query)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	logout := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/auth/logout", nil)
+		req.AddCookie(cookie)
+
+		rec := httptest.NewRecorder()
+		fixture.service.LogoutHandler().ServeHTTP(rec, req)
+
+		return rec
+	}
+
+	exec(`CREATE TRIGGER keep_sessions BEFORE DELETE ON sessions
+		BEGIN SELECT RAISE(ABORT, 'deletion refused'); END`)
+
+	rec := logout()
+	if rec.Code != http.StatusInternalServerError || len(rec.Result().Cookies()) != 0 {
+		t.Fatalf("failed logout = %d, cookies %v, want 500 and none",
+			rec.Code, rec.Result().Cookies())
+	}
+
+	var body struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+
+	err := json.Unmarshal(rec.Body.Bytes(), &body)
+	if err != nil || body.Error.Code != "internal" || body.Error.Message == "" ||
+		rec.Header().Get("Content-Type") != "application/json" ||
+		strings.Contains(rec.Body.String(), "refused") {
+		t.Fatalf("failed logout body = %s (error %v)", rec.Body.String(), err)
+	}
+
+	fixture.session(t, cookie)
+	exec("DROP TRIGGER keep_sessions")
+
+	// The retry ends the session; repeating it finds none and still succeeds.
+	for _, name := range []string{"retry", "session already gone"} {
+		rec = logout()
+
+		cookies := rec.Result().Cookies()
+		if rec.Code != http.StatusNoContent || len(cookies) != 1 || cookies[0].MaxAge >= 0 {
+			t.Errorf("%s: status = %d, cookies %v, want 204 and a cleared cookie",
+				name, rec.Code, cookies)
+		}
+	}
+}
+
+func TestLogoutWithoutCookie(t *testing.T) {
+	t.Parallel()
+
+	fixture := newBearerFixture(t, nil)
+
+	// Without a cookie there is nothing to delete, so a broken database is no error.
+	err := fixture.service.db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	fixture.service.LogoutHandler().ServeHTTP(rec,
+		httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/auth/logout", nil))
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("logout without cookie status = %d, want 204", rec.Code)
+	}
+}

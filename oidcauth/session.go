@@ -38,7 +38,9 @@ func (svc *Service[T]) createSession(
 	return true
 }
 
-// LogoutHandler serves POST /auth/logout. It needs no valid session.
+// LogoutHandler serves POST /auth/logout. It needs no valid session. If the
+// session cannot be deleted it responds 500 and keeps the cookie, so the
+// client can try again.
 func (svc *Service[T]) LogoutHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !requireMethod(w, r, http.MethodPost) {
@@ -50,7 +52,12 @@ func (svc *Service[T]) LogoutHandler() http.Handler {
 			_, err = svc.db.ExecContext(r.Context(), "DELETE FROM sessions WHERE token_hash = ?",
 				tokenHash(cookie.Value))
 			if err != nil {
-				slog.ErrorContext(r.Context(), "Could not delete session on sign-out")
+				slog.ErrorContext(r.Context(), "Could not delete session on sign-out",
+					slog.Any("error", err))
+				writeSessionError(w, http.StatusInternalServerError, "internal",
+					"Could not sign out. Try again.")
+
+				return
 			}
 		}
 
