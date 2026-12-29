@@ -1,13 +1,12 @@
 package oidcauth
 
 import (
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"maps"
-	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/coreos/go-oidc/v3/oidc"
+	"github.com/go-jose/go-jose/v4"
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/zekihan/go-commons/mockidp"
@@ -283,6 +284,7 @@ type bearerFixture struct {
 	now          time.Time
 	service      *Service[IdentityInfo]
 	key          *rsa.PrivateKey
+	mldsaKey     *mldsa.PrivateKey
 	issuer       string
 	failNextJWKS atomic.Bool
 }
@@ -301,14 +303,20 @@ func newBearerFixture(t *testing.T, client *http.Client) *bearerFixture {
 		t.Fatal(err)
 	}
 
+	mldsaKey, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	mux := http.NewServeMux()
 	issuer := httptest.NewServer(mux)
 	t.Cleanup(issuer.Close)
 
 	fixture := &bearerFixture{
-		key:    key,
-		issuer: issuer.URL,
-		now:    time.Now().Truncate(time.Second),
+		key:      key,
+		mldsaKey: mldsaKey,
+		issuer:   issuer.URL,
+		now:      time.Now().Truncate(time.Second),
 	}
 
 	writeJSON := func(w http.ResponseWriter, value any) {
@@ -336,14 +344,10 @@ func newBearerFixture(t *testing.T, client *http.Client) *bearerFixture {
 			return
 		}
 
-		writeJSON(w, map[string]any{"keys": []map[string]string{{
-			"kty": "RSA",
-			"kid": "k1",
-			"use": "sig",
-			"alg": "RS256",
-			"n":   base64.RawURLEncoding.EncodeToString(key.N.Bytes()),
-			"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(key.E)).Bytes()),
-		}}})
+		writeJSON(w, jose.JSONWebKeySet{Keys: []jose.JSONWebKey{
+			{Key: key.Public(), KeyID: "k1", Use: "sig", Algorithm: oidc.RS256},
+			{Key: mldsaKey.Public(), KeyID: "k2", Use: "sig", Algorithm: oidc.MLDSA65},
+		}})
 	})
 
 	service, err := New(t.Context(), &Config[IdentityInfo]{
@@ -428,6 +432,67 @@ func (fixture *bearerFixture) token(t *testing.T, mutate func(jwt.MapClaims)) st
 
 	// jwt v5 omits kid unless set; the verifier does not require one here.
 	return signed
+}
+
+func TestIDTokenAlgorithms(t *testing.T) {
+	t.Parallel()
+
+	fixture := newBearerFixture(t, nil)
+
+	stranger, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := map[string]struct {
+		alg    jose.SignatureAlgorithm
+		key    any
+		kid    string
+		accept bool
+	}{
+		"RS256":               {jose.RS256, fixture.key, "k1", true},
+		"ML-DSA-65":           {jose.MLDSA65, fixture.mldsaKey, "k2", true},
+		"ML-DSA-65 wrong key": {jose.MLDSA65, stranger, "k2", false},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			signer, err := jose.NewSigner(
+				jose.SigningKey{Algorithm: test.alg, Key: test.key},
+				(&jose.SignerOptions{}).WithHeader("kid", test.kid),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			payload, err := json.Marshal(map[string]any{
+				"iss": fixture.issuer,
+				"sub": testSubject,
+				"aud": "web-client",
+				"iat": fixture.now.Unix(),
+				"exp": fixture.now.Add(time.Minute).Unix(),
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			signed, err := signer.Sign(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			token, err := signed.CompactSerialize()
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			_, err = fixture.service.verifier.Verify(t.Context(), token)
+			if (err == nil) != test.accept {
+				t.Fatalf("Verify() = %v, want accepted %v", err, test.accept)
+			}
+		})
+	}
 }
 
 func (fixture *bearerFixture) call(t *testing.T, token string) *httptest.ResponseRecorder {
