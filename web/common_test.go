@@ -183,6 +183,41 @@ func TestWrite_PartialError(t *testing.T) {
 	}
 }
 
+type committedWriter struct {
+	http.ResponseWriter
+
+	err    error
+	writes int
+}
+
+func (writer *committedWriter) Write([]byte) (int, error) {
+	writer.writes++
+
+	return 0, writer.err
+}
+
+func TestWriteDoesNotRetryCommittedResponses(t *testing.T) {
+	for _, writeErr := range []error{
+		http.ErrBodyNotAllowed, http.ErrHijacked, http.ErrHandlerTimeout, http.ErrContentLength,
+	} {
+		t.Run(writeErr.Error(), func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			writer := &committedWriter{
+				ResponseWriter: recorder,
+				err:            fmt.Errorf("write: %w", writeErr),
+			}
+
+			if !Write(t.Context(), writer, []byte("response")) {
+				t.Fatal("expected write failure")
+			}
+
+			if writer.writes != 1 || recorder.Code == http.StatusInternalServerError {
+				t.Error("attempted an error response after commitment")
+			}
+		})
+	}
+}
+
 func TestWriteString_ContentLengthError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "2")

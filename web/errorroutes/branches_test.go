@@ -109,7 +109,8 @@ func TestSendErrorMessageWriteFailure(t *testing.T) {
 
 			recorder := httptest.NewRecorder()
 
-			SendErrorMessage(failingWriter{ResponseWriter: recorder}, request, http.StatusNotFound)
+			writer := &failingWriter{ResponseWriter: recorder}
+			SendErrorMessage(writer, request, http.StatusNotFound)
 
 			if recorder.Code != http.StatusNotFound {
 				t.Fatalf(
@@ -117,16 +118,24 @@ func TestSendErrorMessageWriteFailure(t *testing.T) {
 					recorder.Code,
 				)
 			}
+
+			if writer.writes != 1 {
+				t.Fatalf("wrote %d times after committing, want 1", writer.writes)
+			}
 		})
 	}
 }
 
 type failingWriter struct {
 	http.ResponseWriter
+
+	writes int
 }
 
 var errBrokenConnection = errors.New("broken connection")
 
-func (failingWriter) Write([]byte) (int, error) {
+func (writer *failingWriter) Write([]byte) (int, error) {
+	writer.writes++
+
 	return 0, errBrokenConnection
 }

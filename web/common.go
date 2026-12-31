@@ -27,8 +27,10 @@ func checkWriteError(ctx context.Context, w http.ResponseWriter, written int, er
 		return false
 	}
 
-	// Both cases can occur after the response has been committed.
-	if written > 0 || errors.Is(err, http.ErrContentLength) {
+	// A partial response or a closed writer cannot accept a fallback error page.
+	if written > 0 || errors.Is(err, http.ErrContentLength) ||
+		errors.Is(err, http.ErrBodyNotAllowed) || errors.Is(err, http.ErrHijacked) ||
+		errors.Is(err, http.ErrHandlerTimeout) {
 		slog.ErrorContext(
 			ctx,
 			"Failed to write response body",
