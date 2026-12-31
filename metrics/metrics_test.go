@@ -381,6 +381,58 @@ func TestCapturePatternSurvivesRequestCopies(t *testing.T) {
 	}
 }
 
+func TestRouteReportingDuringTimeout(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /report", func(http.ResponseWriter, *http.Request) {})
+
+	for name, reporter := range map[string]http.Handler{
+		"explicit": http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+			_ = WithRoute(request, "/report")
+		}),
+		"pattern": CapturePattern(mux),
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				registry := New()
+
+				release := make(chan struct{})
+				defer close(release)
+
+				next := http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+					<-request.Context().Done()
+					reporter.ServeHTTP(w, request)
+					<-release
+				})
+				handler := registry.Middleware(http.TimeoutHandler(next, time.Second, "timeout"))
+				recorder := httptest.NewRecorder()
+				req := httptest.NewRequestWithContext(
+					t.Context(),
+					http.MethodGet,
+					"/report",
+					http.NoBody,
+				)
+				handler.ServeHTTP(recorder, req)
+
+				if recorder.Code != http.StatusServiceUnavailable {
+					t.Fatalf("status = %d, want timeout", recorder.Code)
+				}
+
+				// The timeout may be recorded before or after the route is available.
+				var count uint64
+
+				for _, route := range []string{"unknown", "/report"} {
+					labels := Labels{"method": http.MethodGet, "route": route, "status": "503"}
+					count += registry.Counter("http_requests_total", labels).Get()
+				}
+
+				if count != 1 {
+					t.Fatalf("count for timed out request = %d, want 1", count)
+				}
+			})
+		})
+	}
+}
+
 func TestWithRouteInsideCopiesReachesMiddleware(t *testing.T) {
 	registry := New()
 	inner := http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/zekihan/go-commons/internal/response"
@@ -17,9 +18,11 @@ type (
 
 // routeHolder lets handlers deeper in the chain report the route back to
 // Middleware even when intermediate middlewares replace the request with a
-// copy (for example through Request.WithContext).
+// copy. A timed-out handler can still be reporting its route as Middleware
+// collects the response.
 type routeHolder struct {
 	route string
+	mu    sync.Mutex
 }
 
 // WithRoute returns a copy of request carrying an explicit route name for
@@ -27,7 +30,9 @@ type routeHolder struct {
 // example behind another router.
 func WithRoute(request *http.Request, route string) *http.Request {
 	if holder, ok := request.Context().Value(holderContextKey{}).(*routeHolder); ok {
+		holder.mu.Lock()
 		holder.route = route
+		holder.mu.Unlock()
 	}
 
 	return request.WithContext(context.WithValue(request.Context(), routeContextKey{}, route))
@@ -43,8 +48,13 @@ func CapturePattern(next http.Handler) http.Handler {
 		next.ServeHTTP(writer, request)
 
 		holder, ok := request.Context().Value(holderContextKey{}).(*routeHolder)
-		if ok && holder.route == "" && request.Pattern != "" {
-			holder.route = patternPath(request.Pattern)
+		if ok && request.Pattern != "" {
+			holder.mu.Lock()
+			defer holder.mu.Unlock()
+
+			if holder.route == "" {
+				holder.route = patternPath(request.Pattern)
+			}
 		}
 	})
 }
@@ -113,6 +123,9 @@ func routeLabel(request *http.Request, holder *routeHolder) string {
 	if route, ok := request.Context().Value(routeContextKey{}).(string); ok && route != "" {
 		return route
 	}
+
+	holder.mu.Lock()
+	defer holder.mu.Unlock()
 
 	if holder.route != "" {
 		return holder.route
