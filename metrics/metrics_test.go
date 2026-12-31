@@ -97,6 +97,21 @@ func TestCounterRejectsNegativeDelta(t *testing.T) {
 	counter.Add(-1)
 }
 
+func TestPrometheusLabelEscaping(t *testing.T) {
+	const prefix = "night\tshift\u00a0"
+
+	registry := New()
+	registry.Counter("jobs_total", Labels{"kind": prefix + "\"batch\"\n\\archive"}).Inc()
+
+	var output strings.Builder
+	registry.WritePrometheus(&output)
+
+	want := `jobs_total{kind="` + prefix + `\"batch\"\n\\archive"} 1` + "\n"
+	if got := output.String(); got != want {
+		t.Fatalf("metrics output = %q, want %q", got, want)
+	}
+}
+
 func TestInvalidNamesPanic(t *testing.T) {
 	registry := New()
 
