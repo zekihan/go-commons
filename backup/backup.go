@@ -166,8 +166,9 @@ func prune(dir string, keep int, prefix string) error {
 			continue
 		}
 
-		_, err = time.Parse(fileTime, timestamp)
-		if err == nil {
+		// Parse also accepts a comma before fractional seconds. Only prune names we emit.
+		instant, parseErr := time.Parse(fileTime, timestamp)
+		if parseErr == nil && instant.Format(fileTime) == timestamp {
 			names = append(names, name)
 		}
 	}
