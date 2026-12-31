@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/felixge/httpsnoop"
+	"github.com/zekihan/go-commons/internal/response"
 )
 
 type (
@@ -72,12 +72,8 @@ func (registry *Registry) middleware(route string, next http.Handler) http.Handl
 		request = request.WithContext(
 			context.WithValue(request.Context(), holderContextKey{}, holder),
 		)
-		captured := httpsnoop.CaptureMetrics(next, writer, request)
-		status := captured.Code
-
-		if status == 0 {
-			status = http.StatusOK
-		}
+		wrapped, stats := response.Track(writer)
+		next.ServeHTTP(wrapped, request)
 
 		routeName := route
 		if routeName == "" {
@@ -87,7 +83,7 @@ func (registry *Registry) middleware(route string, next http.Handler) http.Handl
 		labels := Labels{
 			"method": methodLabel(request.Method),
 			"route":  routeName,
-			"status": strconv.Itoa(status),
+			"status": strconv.Itoa(stats.Code),
 		}
 		registry.Counter("http_requests_total", labels).Inc()
 		registry.Histogram("http_request_duration_seconds", labels).

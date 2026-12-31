@@ -2,11 +2,11 @@ package web
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 
+	"github.com/zekihan/go-commons/internal/response"
 	"github.com/zekihan/go-commons/utils"
 )
 
@@ -27,10 +27,7 @@ func checkWriteError(ctx context.Context, w http.ResponseWriter, written int, er
 		return false
 	}
 
-	// A partial response or a closed writer cannot accept a fallback error page.
-	if written > 0 || errors.Is(err, http.ErrContentLength) ||
-		errors.Is(err, http.ErrBodyNotAllowed) || errors.Is(err, http.ErrHijacked) ||
-		errors.Is(err, http.ErrHandlerTimeout) {
+	if written > 0 || response.IsCommittedError(err) {
 		slog.ErrorContext(
 			ctx,
 			"Failed to write response body",

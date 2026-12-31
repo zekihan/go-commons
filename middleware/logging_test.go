@@ -3,13 +3,128 @@ package middleware
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
+	"testing/iotest"
+
+	"github.com/zekihan/go-commons/metrics"
 )
+
+type readerFromRecorder struct {
+	*httptest.ResponseRecorder
+}
+
+func (rec readerFromRecorder) ReadFrom(src io.Reader) (int64, error) {
+	count, err := io.Copy(rec.ResponseRecorder, src)
+	if err != nil {
+		return count, fmt.Errorf("copy response: %w", err)
+	}
+
+	return count, nil
+}
+
+func TestLoggingAndMetricsUseCommittedStatus(t *testing.T) {
+	for _, tc := range []struct {
+		write  func(http.ResponseWriter)
+		name   string
+		status int
+	}{
+		{
+			name:   "switching protocols",
+			write:  func(w http.ResponseWriter) { w.WriteHeader(http.StatusSwitchingProtocols) },
+			status: http.StatusSwitchingProtocols,
+		},
+		{
+			name: "flush commits success",
+			write: func(w http.ResponseWriter) {
+				_ = http.NewResponseController(w).Flush()
+				w.WriteHeader(http.StatusCreated)
+			},
+			status: http.StatusOK,
+		},
+		{
+			name: "empty copy does not commit",
+			write: func(w http.ResponseWriter) {
+				_, _ = io.Copy(w, io.LimitReader(http.NoBody, 1))
+				w.WriteHeader(http.StatusNoContent)
+			},
+			status: http.StatusNoContent,
+		},
+		{
+			name: "source error before first byte",
+			write: func(w http.ResponseWriter) {
+				_, err := io.Copy(w, iotest.ErrReader(io.ErrUnexpectedEOF))
+				if err != nil {
+					w.WriteHeader(http.StatusBadGateway)
+				}
+			},
+			status: http.StatusBadGateway,
+		},
+		{
+			name: "mixed body writes",
+			write: func(w http.ResponseWriter) {
+				_, _ = io.WriteString(w, "first")
+				_, _ = w.Write([]byte("second"))
+				_, _ = io.Copy(w, io.LimitReader(strings.NewReader("third"), 5))
+				w.WriteHeader(http.StatusCreated)
+			},
+			status: http.StatusOK,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+
+			previous := slog.Default()
+
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+			t.Cleanup(func() { slog.SetDefault(previous) })
+
+			registry := metrics.New()
+			handler := registry.Middleware(Logging(http.HandlerFunc(
+				func(w http.ResponseWriter, _ *http.Request) { tc.write(w) },
+			)))
+			rec := readerFromRecorder{httptest.NewRecorder()}
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+			handler.ServeHTTP(rec, req)
+
+			if rec.Code != tc.status {
+				t.Fatalf("response status = %d, want %d", rec.Code, tc.status)
+			}
+
+			var record struct {
+				Status int `json:"status"`
+				Size   int `json:"size"`
+			}
+
+			err := json.Unmarshal(logs.Bytes(), &record)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if record.Status != rec.Code || record.Size != rec.Body.Len() {
+				t.Errorf(
+					"logged %+v, response status = %d, size = %d",
+					record,
+					rec.Code,
+					rec.Body.Len(),
+				)
+			}
+
+			status := strconv.Itoa(tc.status)
+
+			labels := metrics.Labels{"method": http.MethodGet, "route": "unknown", "status": status}
+			if count := registry.Counter("http_requests_total", labels).Get(); count != 1 {
+				t.Errorf("count for HTTP %s = %d, want 1", status, count)
+			}
+		})
+	}
+}
 
 func TestLogging_HandlerCalled(t *testing.T) {
 	var logBuffer bytes.Buffer
