@@ -24,20 +24,13 @@ func createTempEnvFile(t *testing.T, filename, content string) {
 	}
 }
 
-func removeFile(filename string) {
-	_ = os.Remove(filename)
-}
-
 func TestLoadEnvironmentFile(t *testing.T) {
-	// Setup
+	t.Chdir(t.TempDir())
+	t.Setenv("FOO", "original")
+	t.Setenv("BAR", "original")
+
 	createTempEnvFile(t, ".env", "FOO=bar\n")
 	createTempEnvFile(t, ".override.env", "BAR=baz\n")
-
-	defer removeFile(".env")
-	defer removeFile(".override.env")
-
-	os.Unsetenv("FOO")
-	os.Unsetenv("BAR")
 
 	err := LoadEnvironmentFile()
 	if err != nil {
@@ -54,15 +47,14 @@ func TestLoadEnvironmentFile(t *testing.T) {
 }
 
 func TestLoadEnvironmentFileWithOther(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("FOO", "original")
+	t.Setenv("BAR", "original")
+	t.Setenv("BAZ", "original")
+
 	createTempEnvFile(t, ".env", "FOO=bar\n")
 	createTempEnvFile(t, ".override.env", "BAR=baz\n")
 	createTempEnvFile(t, "custom.env", "BAZ=qux\n")
-
-	defer removeFile(".env")
-	defer removeFile(".override.env")
-	defer removeFile("custom.env")
-
-	os.Unsetenv("BAZ")
 
 	err := LoadEnvironmentFile("custom.env")
 	if err != nil {
@@ -75,8 +67,7 @@ func TestLoadEnvironmentFileWithOther(t *testing.T) {
 }
 
 func TestLoadEnvironmentFileMissingFiles(t *testing.T) {
-	removeFile(".env")
-	removeFile(".override.env")
+	t.Chdir(t.TempDir())
 
 	err := LoadEnvironmentFile()
 	if err != nil {
