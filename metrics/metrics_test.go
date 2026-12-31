@@ -80,6 +80,23 @@ func TestCounterGaugeHistogram(t *testing.T) {
 	}
 }
 
+func TestCounterRejectsNegativeDelta(t *testing.T) {
+	counter := New().Counter("jobs_total", nil)
+	counter.Add(0)
+
+	defer func() {
+		if recover() == nil {
+			t.Error("expected Add(-1) to panic")
+		}
+
+		if got := counter.Get(); got != 0 {
+			t.Errorf("counter changed to %d after Add(-1)", got)
+		}
+	}()
+
+	counter.Add(-1)
+}
+
 func TestInvalidNamesPanic(t *testing.T) {
 	registry := New()
 

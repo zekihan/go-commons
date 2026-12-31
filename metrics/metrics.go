@@ -138,6 +138,10 @@ func (counter *Counter) Inc() {
 
 // Add increments the counter by delta. It panics if delta is negative.
 func (counter *Counter) Add(delta int) {
+	if delta < 0 {
+		panic("metrics: counter delta cannot be negative")
+	}
+
 	counter.inner.Add(delta)
 }
 
