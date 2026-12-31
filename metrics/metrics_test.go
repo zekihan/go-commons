@@ -165,6 +165,29 @@ func TestMiddlewareUsesServeMuxPattern(t *testing.T) {
 	}
 }
 
+func TestMiddlewareStripsServeMuxMethodWhitespace(t *testing.T) {
+	for _, pattern := range []string{"GET   /users/{id}", "GET\t/users/{id}"} {
+		t.Run(pattern, func(t *testing.T) {
+			registry := New()
+			mux := http.NewServeMux()
+			mux.HandleFunc(pattern, func(http.ResponseWriter, *http.Request) {})
+
+			req := httptest.NewRequestWithContext(
+				t.Context(),
+				http.MethodGet,
+				"/users/7",
+				http.NoBody,
+			)
+			registry.Middleware(mux).ServeHTTP(httptest.NewRecorder(), req)
+
+			labels := Labels{"method": http.MethodGet, "route": "/users/{id}", "status": "200"}
+			if got := registry.Counter("http_requests_total", labels).Get(); got != 1 {
+				t.Errorf("pattern %q: count for %v = %d, want 1", pattern, labels, got)
+			}
+		})
+	}
+}
+
 func TestMiddlewareStatusCapture(t *testing.T) {
 	registry := New()
 	handler := registry.Middleware(http.HandlerFunc(

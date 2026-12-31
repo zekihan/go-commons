@@ -131,8 +131,8 @@ func routeLabel(request *http.Request, holder *routeHolder) string {
 
 // patternPath strips the method from "METHOD /path", keeping "/path".
 func patternPath(pattern string) string {
-	if _, path, found := strings.Cut(pattern, " "); found {
-		return path
+	if end := strings.IndexAny(pattern, " \t"); end >= 0 {
+		return strings.TrimLeft(pattern[end:], " \t")
 	}
 
 	return pattern
