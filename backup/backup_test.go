@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -121,6 +122,35 @@ func TestCopyPrunesToKeep(t *testing.T) {
 	_, statErr := os.Stat(other)
 	if statErr != nil {
 		t.Fatalf("unrelated file removed: %v", statErr)
+	}
+}
+
+func TestPruneOnlyCountsPublishedNames(t *testing.T) {
+	t.Parallel()
+
+	const (
+		earlier = "app-20261125T100000,000000000Z.db"
+		oldest  = "app-20261125T100001.000000000Z.db"
+		newest  = "app-20261125T100002.000000000Z.db"
+		later   = "app-20261125T100003,000000000Z.db"
+	)
+
+	dir := t.TempDir()
+	for _, name := range []string{earlier, oldest, newest, later} {
+		err := os.WriteFile(filepath.Join(dir, name), nil, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err := prune(dir, 1, "app-")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{earlier, newest, later}
+	if got := backupNames(t, dir); !slices.Equal(got, want) {
+		t.Fatalf("files after pruning = %v, want %v", got, want)
 	}
 }
 

@@ -27,23 +27,46 @@ func (registry *Registry) Server(addr string) *http.Server {
 }
 
 // ListenAndServe runs Server(addr) until ctx is canceled or the server
-// fails. A graceful shutdown caused by ctx cancellation returns nil.
+// fails. On cancellation it waits for graceful shutdown and reports any
+// error draining requests.
 func (registry *Registry) ListenAndServe(ctx context.Context, addr string) error {
 	server := registry.Server(addr)
 
-	go func() {
-		<-ctx.Done()
+	err := runServer(ctx, server.ListenAndServe, server.Shutdown)
+	if err != nil {
+		return fmt.Errorf("metrics: serve on %s: %w", addr, err)
+	}
 
+	return nil
+}
+
+func runServer(
+	ctx context.Context,
+	listen func() error,
+	shutdown func(context.Context) error,
+) error {
+	drained := make(chan error, 1)
+	stop := context.AfterFunc(ctx, func() {
 		shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 		defer cancel()
 
-		_ = server.Shutdown(shutdownCtx) //nolint:errcheck // Best-effort drain.
-	}()
+		drained <- shutdown(shutdownCtx)
+	})
 
-	err := server.ListenAndServe()
+	err := listen()
 	if errors.Is(err, http.ErrServerClosed) {
-		return nil
+		err = nil
 	}
 
-	return fmt.Errorf("metrics: serve on %s: %w", addr, err)
+	// ListenAndServe returns as soon as Shutdown closes the listener.
+	if stop() {
+		return err
+	}
+
+	shutdownErr := <-drained
+	if shutdownErr != nil {
+		return errors.Join(err, fmt.Errorf("shutdown: %w", shutdownErr))
+	}
+
+	return err
 }

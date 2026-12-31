@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -25,6 +24,7 @@ import (
 var (
 	validMetricName = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*$`)
 	validLabelName  = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+	labelEscaper    = strings.NewReplacer(`\`, `\\`, "\n", `\n`, `"`, `\"`)
 )
 
 // Labels are metric label name/value pairs. Keep values bounded: never use
@@ -138,6 +138,10 @@ func (counter *Counter) Inc() {
 
 // Add increments the counter by delta. It panics if delta is negative.
 func (counter *Counter) Add(delta int) {
+	if delta < 0 {
+		panic("metrics: counter delta cannot be negative")
+	}
+
 	counter.inner.Add(delta)
 }
 
@@ -221,8 +225,9 @@ func metricName(name string, labels Labels) string {
 		}
 
 		builder.WriteString(key)
-		builder.WriteByte('=')
-		builder.WriteString(strconv.Quote(labels[key]))
+		builder.WriteString(`="`)
+		builder.WriteString(labelEscaper.Replace(labels[key]))
+		builder.WriteByte('"')
 	}
 
 	builder.WriteByte('}')

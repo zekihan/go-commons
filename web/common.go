@@ -2,11 +2,11 @@ package web
 
 import (
 	"context"
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 
+	"github.com/zekihan/go-commons/internal/response"
 	"github.com/zekihan/go-commons/utils"
 )
 
@@ -27,8 +27,7 @@ func checkWriteError(ctx context.Context, w http.ResponseWriter, written int, er
 		return false
 	}
 
-	// Both cases can occur after the response has been committed.
-	if written > 0 || errors.Is(err, http.ErrContentLength) {
+	if written > 0 || response.IsCommittedError(err) {
 		slog.ErrorContext(
 			ctx,
 			"Failed to write response body",

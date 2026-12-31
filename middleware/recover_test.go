@@ -1,8 +1,10 @@
 package middleware
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -17,6 +19,22 @@ func TestRecoverHandler_Panic(t *testing.T) {
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Errorf("expected status 500, got %d", rr.Code)
+	}
+}
+
+func TestRecoverHandler_PanicAfterEmptyCopy(t *testing.T) {
+	handler := RecoverHandler(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.Copy(w, io.LimitReader(http.NoBody, 1))
+
+		panic("boom")
+	}))
+	rec := readerFromRecorder{httptest.NewRecorder()}
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", http.NoBody)
+
+	handler.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Errorf("status after empty copy = %d, want 500", rec.Code)
 	}
 }
 
@@ -70,6 +88,20 @@ func TestRecoverHandler_PanicAfterWrite(t *testing.T) {
 	}{
 		{name: "header", write: func(w http.ResponseWriter) { w.WriteHeader(http.StatusAccepted) }},
 		{name: "body", write: func(w http.ResponseWriter) { _, _ = w.Write([]byte("partial")) }},
+		{name: "string", write: func(w http.ResponseWriter) { _, _ = io.WriteString(w, "partial") }},
+		{
+			name: "copy",
+			write: func(w http.ResponseWriter) {
+				_, _ = io.Copy(w, io.LimitReader(strings.NewReader("partial"), 7))
+			},
+		},
+		{
+			name: "empty copy after header",
+			write: func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusAccepted)
+				_, _ = io.Copy(w, io.LimitReader(http.NoBody, 1))
+			},
+		},
 		{name: "flush", write: func(w http.ResponseWriter) { _ = http.NewResponseController(w).Flush() }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,7 +110,7 @@ func TestRecoverHandler_PanicAfterWrite(t *testing.T) {
 					func(w http.ResponseWriter, r *http.Request) { tc.write(w); panic("boom") },
 				),
 			)
-			rr := httptest.NewRecorder()
+			rr := readerFromRecorder{httptest.NewRecorder()}
 
 			defer func() {
 				//nolint:err113,errorlint // net/http recognizes the exact panic value.

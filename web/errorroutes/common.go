@@ -1,6 +1,8 @@
 package errorroutes
 
 import (
+	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 
@@ -9,32 +11,29 @@ import (
 
 func SendErrorMessage(w http.ResponseWriter, r *http.Request, status int) {
 	statusText := http.StatusText(status)
-	statusTextVariant := strconv.Itoa(status) + " " + statusText
-
-	ctx := r.Context()
-
-	w.Header().Add("Vary", "Accept")
+	contentType, body := "text/plain", statusText
 
 	switch web.GetAcceptType(r) {
 	case web.AcceptTypeHTML:
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(status)
-		web.WriteString(ctx, w, "<html><body><h1>"+statusTextVariant+"</h1></body></html>")
+		contentType = "text/html; charset=utf-8"
+		body = "<html><body><h1>" + strconv.Itoa(status) + " " + statusText + "</h1></body></html>"
 	case web.AcceptTypeJSON:
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		web.WriteString(ctx, w, `{"error": "`+statusText+`"}`)
-	case web.AcceptTypePlain:
-		w.Header().Set("Content-Type", "text/plain")
-		w.WriteHeader(status)
-		web.WriteString(ctx, w, statusText)
-	case web.AcceptTypeNone:
-		w.Header().Set("Content-Type", "text/plain")
-		w.WriteHeader(status)
-		web.WriteString(ctx, w, statusText)
+		contentType = "application/json"
+		body = `{"error": "` + statusText + `"}`
+	case web.AcceptTypePlain, web.AcceptTypeNone:
 	default:
-		w.Header().Set("Content-Type", "text/plain")
-		w.WriteHeader(status)
-		web.WriteString(ctx, w, statusText)
+	}
+
+	w.Header().Add("Vary", "Accept")
+	w.Header().Set("Content-Type", contentType)
+	w.WriteHeader(status)
+
+	// The status is committed. A failed write cannot be replaced with another response.
+	_, err := io.WriteString(w, body)
+	if err != nil {
+		slog.ErrorContext(r.Context(), "Failed to write error response",
+			slog.Int("httpCode", status),
+			slog.Any("error", err),
+		)
 	}
 }

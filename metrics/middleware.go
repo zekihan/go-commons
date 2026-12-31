@@ -5,9 +5,10 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/felixge/httpsnoop"
+	"github.com/zekihan/go-commons/internal/response"
 )
 
 type (
@@ -17,9 +18,11 @@ type (
 
 // routeHolder lets handlers deeper in the chain report the route back to
 // Middleware even when intermediate middlewares replace the request with a
-// copy (for example through Request.WithContext).
+// copy. A timed-out handler can still be reporting its route as Middleware
+// collects the response.
 type routeHolder struct {
 	route string
+	mu    sync.Mutex
 }
 
 // WithRoute returns a copy of request carrying an explicit route name for
@@ -27,7 +30,9 @@ type routeHolder struct {
 // example behind another router.
 func WithRoute(request *http.Request, route string) *http.Request {
 	if holder, ok := request.Context().Value(holderContextKey{}).(*routeHolder); ok {
+		holder.mu.Lock()
 		holder.route = route
+		holder.mu.Unlock()
 	}
 
 	return request.WithContext(context.WithValue(request.Context(), routeContextKey{}, route))
@@ -43,8 +48,13 @@ func CapturePattern(next http.Handler) http.Handler {
 		next.ServeHTTP(writer, request)
 
 		holder, ok := request.Context().Value(holderContextKey{}).(*routeHolder)
-		if ok && holder.route == "" && request.Pattern != "" {
-			holder.route = patternPath(request.Pattern)
+		if ok && request.Pattern != "" {
+			holder.mu.Lock()
+			defer holder.mu.Unlock()
+
+			if holder.route == "" {
+				holder.route = patternPath(request.Pattern)
+			}
 		}
 	})
 }
@@ -72,12 +82,8 @@ func (registry *Registry) middleware(route string, next http.Handler) http.Handl
 		request = request.WithContext(
 			context.WithValue(request.Context(), holderContextKey{}, holder),
 		)
-		captured := httpsnoop.CaptureMetrics(next, writer, request)
-		status := captured.Code
-
-		if status == 0 {
-			status = http.StatusOK
-		}
+		wrapped, stats := response.Track(writer)
+		next.ServeHTTP(wrapped, request)
 
 		routeName := route
 		if routeName == "" {
@@ -87,7 +93,7 @@ func (registry *Registry) middleware(route string, next http.Handler) http.Handl
 		labels := Labels{
 			"method": methodLabel(request.Method),
 			"route":  routeName,
-			"status": strconv.Itoa(status),
+			"status": strconv.Itoa(stats.Code),
 		}
 		registry.Counter("http_requests_total", labels).Inc()
 		registry.Histogram("http_request_duration_seconds", labels).
@@ -118,6 +124,9 @@ func routeLabel(request *http.Request, holder *routeHolder) string {
 		return route
 	}
 
+	holder.mu.Lock()
+	defer holder.mu.Unlock()
+
 	if holder.route != "" {
 		return holder.route
 	}
@@ -131,8 +140,8 @@ func routeLabel(request *http.Request, holder *routeHolder) string {
 
 // patternPath strips the method from "METHOD /path", keeping "/path".
 func patternPath(pattern string) string {
-	if _, path, found := strings.Cut(pattern, " "); found {
-		return path
+	if end := strings.IndexAny(pattern, " \t"); end >= 0 {
+		return strings.TrimLeft(pattern[end:], " \t")
 	}
 
 	return pattern

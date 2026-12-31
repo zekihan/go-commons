@@ -7,8 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/felixge/httpsnoop"
-
+	"github.com/zekihan/go-commons/internal/response"
 	"github.com/zekihan/go-commons/utils"
 )
 
@@ -42,16 +41,18 @@ func Logging(handler http.Handler) http.Handler {
 			ip = "unknown"
 		}
 
-		metrics := httpsnoop.CaptureMetrics(handler, w, r)
+		start := time.Now()
+		wrapped, stats := response.Track(w)
+		handler.ServeHTTP(wrapped, r)
 		slog.InfoContext(r.Context(), "HTTP request",
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),
 			// Query names and values can contain credentials, even when malformed.
 			slog.Bool("hasQuery", r.URL.RawQuery != "" || r.URL.ForceQuery),
 			slog.String("ip", ip),
-			slog.Int("status", metrics.Code),
-			slog.Int64("size", metrics.Written),
-			slog.Duration("duration", metrics.Duration.Round(time.Millisecond)),
+			slog.Int("status", stats.Code),
+			slog.Int64("size", stats.Written),
+			slog.Duration("duration", time.Since(start).Round(time.Millisecond)),
 		)
 	})
 }
