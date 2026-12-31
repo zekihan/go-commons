@@ -2,11 +2,13 @@ package metrics
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -175,6 +177,48 @@ func TestMiddlewareWithRoute(t *testing.T) {
 	if !strings.Contains(body, want) {
 		t.Errorf("expected scrape to contain %q, got:\n%s", want, body)
 	}
+}
+
+func TestListenAndServeStartupFailure(t *testing.T) {
+	// A startup failure must release every goroutine even if the caller never cancels.
+	synctest.Test(t, func(t *testing.T) {
+		err := New().ListenAndServe(context.WithoutCancel(t.Context()), "missing-port")
+		if err == nil {
+			t.Fatal("expected a listen error")
+		}
+	})
+}
+
+func TestRunServerWaitsForShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		stopped := make(chan struct{})
+		listen := func() error {
+			cancel()
+			<-stopped
+
+			return http.ErrServerClosed
+		}
+		shutdown := func(ctx context.Context) error {
+			close(stopped)
+			<-ctx.Done()
+
+			return ctx.Err()
+		}
+
+		start := time.Now()
+
+		err := runServer(ctx, listen, shutdown)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("runServer error = %v, want shutdown timeout", err)
+		}
+
+		if elapsed := time.Since(start); elapsed != shutdownTimeout {
+			t.Errorf("returned after %s, want %s", elapsed, shutdownTimeout)
+		}
+	})
 }
 
 func TestListenAndServe(t *testing.T) {
